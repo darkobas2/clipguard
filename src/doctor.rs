@@ -1,4 +1,4 @@
-use crate::install::{EXTENSION_UUID, extension_dir, ghostty_config_path};
+use crate::install::{EXTENSION_UUID, extension_dir, ghostty_config_path, terminator_config_path};
 use std::env;
 use std::fs;
 use std::process::Command;
@@ -18,11 +18,10 @@ pub struct CheckResult {
 }
 
 fn command_exists(bin: &str) -> bool {
-    Command::new("which")
-        .arg(bin)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
 }
 
 pub fn audit_ghostty_config(content: &str) -> Vec<CheckResult> {
@@ -78,6 +77,53 @@ pub fn audit_ghostty_config(content: &str) -> Vec<CheckResult> {
                 Some(v) if allowed.is_empty() => format!("{v} configured"),
                 Some(v) => format!("{key} = {v}"),
                 None => "not set — run `clipguard install --ghostty`".to_string(),
+            },
+        });
+    }
+    out
+}
+
+pub fn audit_terminator_config(content: &str) -> Vec<CheckResult> {
+    let rules: [(&str, &str, &[&str]); 3] = [
+        ("Terminator putty_paste_style", "putty_paste_style", &["False"]),
+        (
+            "Terminator disable_mouse_paste",
+            "disable_mouse_paste",
+            &["True", "False"],
+        ),
+        (
+            "Terminator copy_on_selection",
+            "copy_on_selection",
+            &["True", "False"],
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for (label, key, allowed) in rules {
+        let mut found_val: Option<String> = None;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == key
+                && allowed.contains(&v.trim())
+            {
+                found_val = Some(v.trim().to_string());
+            }
+        }
+
+        out.push(CheckResult {
+            label: label.to_string(),
+            status: if found_val.is_some() {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
+            detail: match found_val {
+                Some(v) => format!("{key} = {v}"),
+                None => "not set — run `clipguard install --terminator`".to_string(),
             },
         });
     }
@@ -164,6 +210,32 @@ pub fn run_doctor() -> Vec<CheckResult> {
             status: CheckStatus::Warn,
             detail: e.to_string(),
         }),
+    }
+
+    if command_exists("terminator") {
+        match terminator_config_path() {
+            Ok(path) if path.exists() => match fs::read_to_string(&path) {
+                Ok(content) => results.extend(audit_terminator_config(&content)),
+                Err(e) => results.push(CheckResult {
+                    label: "Terminator config".into(),
+                    status: CheckStatus::Warn,
+                    detail: format!("could not read {}: {e}", path.display()),
+                }),
+            },
+            Ok(path) => results.push(CheckResult {
+                label: "Terminator config".into(),
+                status: CheckStatus::Missing,
+                detail: format!(
+                    "{} not found — run `clipguard install --terminator`",
+                    path.display()
+                ),
+            }),
+            Err(e) => results.push(CheckResult {
+                label: "Terminator config".into(),
+                status: CheckStatus::Warn,
+                detail: e.to_string(),
+            }),
+        }
     }
 
     results

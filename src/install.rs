@@ -119,6 +119,175 @@ pub fn ghostty_config_path() -> Result<PathBuf> {
     Ok(cfg.join("ghostty/config"))
 }
 
+pub fn terminator_config_path() -> Result<PathBuf> {
+    let cfg = dirs::config_dir().context("could not resolve XDG_CONFIG_HOME / ~/.config")?;
+    Ok(cfg.join("terminator/config"))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TerminatorOptions {
+    pub copy_on_selection: bool,
+    pub putty_paste_style: bool,
+    pub disable_mouse_paste: bool,
+}
+
+impl From<GhosttyOptions> for TerminatorOptions {
+    fn from(opts: GhosttyOptions) -> Self {
+        Self {
+            copy_on_selection: matches!(
+                opts.copy_on_select,
+                CopyOnSelect::Both | CopyOnSelect::Clipboard
+            ),
+            putty_paste_style: matches!(
+                opts.right_click,
+                RightClickAction::Paste | RightClickAction::CopyOrPaste
+            ),
+            disable_mouse_paste: matches!(opts.middle_click, MiddleClickAction::Ignore),
+        }
+    }
+}
+
+pub fn install_terminator_config(opts: TerminatorOptions) -> Result<()> {
+    let path = terminator_config_path()?;
+    let changed = apply_terminator_config(&path, opts)?;
+    if changed {
+        println!(
+            "Applied ClipGuard settings to {} (copy_on_selection={}, putty_paste_style={}, disable_mouse_paste={})",
+            path.display(),
+            opts.copy_on_selection,
+            opts.putty_paste_style,
+            opts.disable_mouse_paste,
+        );
+        println!("Restart Terminator for changes to take effect.");
+    } else {
+        println!("Terminator config already up to date: {}", path.display());
+    }
+    Ok(())
+}
+
+fn py_bool(v: bool) -> &'static str {
+    if v { "True" } else { "False" }
+}
+
+/// Set or insert `key = value` inside a ConfigObj section (e.g. `[global_config]` or `[[default]]`).
+fn upsert_configobj_key(
+    lines: &mut Vec<String>,
+    section_header: &str,
+    indent: &str,
+    key: &str,
+    value: &str,
+) {
+    let section_idx = lines.iter().position(|l| l.trim() == section_header);
+    let Some(start) = section_idx else {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(section_header.to_string());
+        lines.push(format!("{indent}{key} = {value}"));
+        return;
+    };
+
+    let section_depth = section_header
+        .chars()
+        .take_while(|&c| c == '[')
+        .count();
+
+    let mut end = lines.len();
+    for (i, line) in lines.iter().enumerate().skip(start + 1) {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let depth = trimmed.chars().take_while(|&c| c == '[').count();
+            if depth <= section_depth || depth > section_depth {
+                end = i;
+                break;
+            }
+        }
+    }
+
+    for line in &mut lines[start + 1..end] {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, _)) = trimmed.split_once('=')
+            && k.trim() == key
+        {
+            *line = format!("{indent}{key} = {value}");
+            return;
+        }
+    }
+
+    lines.insert(end, format!("{indent}{key} = {value}"));
+}
+
+pub fn apply_terminator_config(path: &Path, opts: TerminatorOptions) -> Result<bool> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let existing = if path.exists() {
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?
+    } else {
+        "[global_config]\n[keybindings]\n[profiles]\n  [[default]]\n[layouts]\n  [[default]]\n    [[[window0]]]\n      type = Window\n      parent = \"\"\n    [[[child1]]]\n      type = Terminal\n      parent = window0\n[plugins]\n".to_string()
+    };
+
+    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
+
+    // Ensure [profiles] and [[default]] exist
+    if !lines.iter().any(|l| l.trim() == "[profiles]") {
+        lines.push("[profiles]".to_string());
+        lines.push("  [[default]]".to_string());
+    } else if !lines.iter().any(|l| l.trim() == "[[default]]")
+        && let Some(p_idx) = lines.iter().position(|l| l.trim() == "[profiles]")
+    {
+        lines.insert(p_idx + 1, "  [[default]]".to_string());
+    }
+
+    upsert_configobj_key(
+        &mut lines,
+        "[global_config]",
+        "  ",
+        "putty_paste_style",
+        py_bool(opts.putty_paste_style),
+    );
+    upsert_configobj_key(
+        &mut lines,
+        "[global_config]",
+        "  ",
+        "disable_mouse_paste",
+        py_bool(opts.disable_mouse_paste),
+    );
+    upsert_configobj_key(&mut lines, "[global_config]", "  ", "smart_copy", "True");
+    upsert_configobj_key(
+        &mut lines,
+        "[[default]]",
+        "    ",
+        "copy_on_selection",
+        py_bool(opts.copy_on_selection),
+    );
+
+    let mut updated = lines.join("\n");
+    updated.push('\n');
+
+    if path.exists() && updated == existing {
+        return Ok(false);
+    }
+
+    if path.exists() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = path.with_extension(format!("bak.{ts}"));
+        fs::copy(path, &backup)
+            .with_context(|| format!("failed to back up to {}", backup.display()))?;
+        println!("Backed up existing Terminator config to {}", backup.display());
+    }
+
+    fs::write(path, updated).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(true)
+}
+
 pub fn install_extension() -> Result<()> {
     let dst = extension_dir()?;
     install_extension_to(&dst)?;
@@ -296,6 +465,43 @@ mod tests {
         assert!(updated.contains("middle-click-action = ignore"));
         assert_eq!(updated.matches(BLOCK_BEGIN).count(), 1);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminator_config_install_and_reconfigure() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipguard-test-terminator-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = dir.join("config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &cfg,
+            "[global_config]\n  putty_paste_style = True\n[profiles]\n  [[default]]\n    font = Monospace 11\n",
+        )
+        .unwrap();
+
+        let defaults = TerminatorOptions::from(GhosttyOptions::default());
+        assert!(apply_terminator_config(&cfg, defaults).unwrap());
+        assert!(!apply_terminator_config(&cfg, defaults).unwrap());
+
+        let content = fs::read_to_string(&cfg).unwrap();
+        assert!(content.contains("font = Monospace 11"));
+        assert!(content.contains("putty_paste_style = False"));
+        assert!(content.contains("disable_mouse_paste = False"));
+        assert!(content.contains("copy_on_selection = True"));
+
+        let custom = TerminatorOptions::from(GhosttyOptions {
+            copy_on_select: CopyOnSelect::None,
+            right_click: RightClickAction::ContextMenu,
+            middle_click: MiddleClickAction::Ignore,
+        });
+        assert!(apply_terminator_config(&cfg, custom).unwrap());
+        let updated = fs::read_to_string(&cfg).unwrap();
+        assert!(updated.contains("disable_mouse_paste = True"));
+        assert!(updated.contains("copy_on_selection = False"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

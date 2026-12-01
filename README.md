@@ -31,11 +31,11 @@ ClipGuard **never reads, transfers, logs, or persists clipboard contents**:
 ```bash
 cargo install --path .
 
-# Install the embedded GNOME Shell extension AND apply Ghostty 1.4 unified clipboard config:
+# Install the embedded GNOME Shell extension AND apply Ghostty + Terminator unified clipboard configs:
 clipguard install --all
 
-# Customize mouse/selection behavior (re-running updates the ClipGuard block in-place):
-clipguard install --ghostty \
+# Or target a single terminal and customize mouse/selection behavior (updates in-place with backup):
+clipguard install --ghostty --terminator \
   --right-click context-menu \
   --middle-click clipboard-paste \
   --copy-on-select both

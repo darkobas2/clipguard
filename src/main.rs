@@ -4,7 +4,9 @@ mod install;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-use install::{CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction};
+use install::{
+    CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction, TerminatorOptions,
+};
 
 #[derive(Parser)]
 #[command(
@@ -62,7 +64,10 @@ struct InstallArgs {
     /// Apply unified clipboard settings to ~/.config/ghostty/config (with backup)
     #[arg(long)]
     ghostty: bool,
-    /// Install both the GNOME Shell extension and Ghostty config
+    /// Apply unified clipboard settings to ~/.config/terminator/config (with backup)
+    #[arg(long)]
+    terminator: bool,
+    /// Install the GNOME Shell extension, Ghostty config, and Terminator config
     #[arg(long)]
     all: bool,
     /// Ghostty copy-on-select behavior
@@ -109,17 +114,23 @@ async fn main() -> Result<()> {
             doctor::print_doctor();
         }
         Commands::Install(args) => {
-            let do_ext = args.all || args.extension || (!args.extension && !args.ghostty);
+            let any_selected = args.extension || args.ghostty || args.terminator;
+            let do_ext = args.all || args.extension || !any_selected;
             let do_ghostty = args.all || args.ghostty;
+            let do_terminator = args.all || args.terminator;
+            let opts = GhosttyOptions {
+                copy_on_select: args.copy_on_select,
+                right_click: args.right_click,
+                middle_click: args.middle_click,
+            };
             if do_ext {
                 install::install_extension()?;
             }
             if do_ghostty {
-                install::install_ghostty_config(GhosttyOptions {
-                    copy_on_select: args.copy_on_select,
-                    right_click: args.right_click,
-                    middle_click: args.middle_click,
-                })?;
+                install::install_ghostty_config(opts)?;
+            }
+            if do_terminator {
+                install::install_terminator_config(TerminatorOptions::from(opts))?;
             }
         }
         Commands::Uninstall => {
