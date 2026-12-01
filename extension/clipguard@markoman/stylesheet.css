@@ -1,0 +1,55 @@
+.clipguard-panel-box {
+    spacing: 4px;
+    padding: 0 4px;
+}
+
+.clipguard-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 99px;
+    border: 1px solid transparent;
+}
+
+.clipguard-empty {
+    color: rgba(255, 255, 255, 0.35);
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.clipguard-active {
+    color: rgba(255, 255, 255, 0.85);
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.clipguard-recent {
+    color: #ffffff;
+    background-color: #3584e4;
+    border-color: rgba(255, 255, 255, 0.25);
+}
+
+.clipguard-secret {
+    color: #f6d32d;
+    background-color: rgba(246, 211, 45, 0.16);
+    border-color: rgba(246, 211, 45, 0.45);
+}
+
+.clipguard-secret-recent {
+    color: #1e1e1e;
+    background-color: #f6d32d;
+    border-color: #f9f06b;
+}
+
+.clipguard-section-header {
+    font-weight: 700;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.65);
+}
+
+.clipguard-details {
+    font-size: 12px;
+}
+
+.clipguard-privacy-note {
+    font-size: 10px;
+    color: rgba(255, 255, 255, 0.45);
+}

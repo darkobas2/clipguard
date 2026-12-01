@@ -1,0 +1,10 @@
+{
+  "uuid": "clipguard@markoman",
+  "name": "ClipGuard — Metadata-Only Clipboard Indicator",
+  "description": "Shows whether CLIPBOARD or PRIMARY is active, empty, secret, or most recent — without ever reading clipboard contents.",
+  "shell-version": [
+    "51"
+  ],
+  "version": 1,
+  "version-name": "1.0.0"
+}

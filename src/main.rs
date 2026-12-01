@@ -1,0 +1,117 @@
+mod dbus;
+mod doctor;
+mod install;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "clipguard",
+    version,
+    about = "Zero-read Linux clipboard status indicator, Ghostty/TUI unifier, and GNOME Shell bridge"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Show live metadata for CLIPBOARD and PRIMARY (never reads contents)
+    Status {
+        /// Output raw JSON metadata
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stream live clipboard metadata changes over D-Bus
+    Watch {
+        /// Output one JSON object per event
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear CLIPBOARD, PRIMARY, or both buffers
+    Clear(ClearArgs),
+    /// Audit desktop session, Ghostty config, wl-clipboard, and extension state
+    Doctor,
+    /// Install the embedded GNOME Shell extension and/or Ghostty unified clipboard config
+    Install(InstallArgs),
+    /// Disable and remove the ClipGuard GNOME Shell extension
+    Uninstall,
+}
+
+#[derive(Args)]
+struct ClearArgs {
+    /// Clear CLIPBOARD only
+    #[arg(long, conflicts_with_all = ["primary", "both"])]
+    clipboard: bool,
+    /// Clear PRIMARY only
+    #[arg(long, conflicts_with_all = ["clipboard", "both"])]
+    primary: bool,
+    /// Clear both CLIPBOARD and PRIMARY (default)
+    #[arg(long)]
+    both: bool,
+}
+
+#[derive(Args)]
+struct InstallArgs {
+    /// Install the GNOME Shell 51 extension
+    #[arg(long)]
+    extension: bool,
+    /// Append unified clipboard settings to ~/.config/ghostty/config (with backup)
+    #[arg(long)]
+    ghostty: bool,
+    /// Install both the GNOME Shell extension and Ghostty config
+    #[arg(long)]
+    all: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Status { json } => {
+            let snap = dbus::fetch_status().await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+            } else {
+                println!("{}", snap.render_human());
+            }
+        }
+        Commands::Watch { json } => {
+            dbus::watch_changes(json).await?;
+        }
+        Commands::Clear(args) => {
+            let target = if args.clipboard {
+                "clipboard"
+            } else if args.primary {
+                "primary"
+            } else {
+                "both"
+            };
+            let ok = dbus::clear_buffer(target).await?;
+            if ok {
+                println!("Cleared {target}.");
+            }
+        }
+        Commands::Doctor => {
+            doctor::print_doctor();
+        }
+        Commands::Install(args) => {
+            let do_ext = args.all || args.extension || (!args.extension && !args.ghostty);
+            let do_ghostty = args.all || args.ghostty;
+            if do_ext {
+                install::install_extension()?;
+            }
+            if do_ghostty {
+                install::install_ghostty_config()?;
+            }
+        }
+        Commands::Uninstall => {
+            install::uninstall_extension()?;
+        }
+    }
+
+    Ok(())
+}

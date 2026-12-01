@@ -1,0 +1,26 @@
+[package]
+name = "clipguard"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-read Linux clipboard status indicator, Ghostty/TUI unifier, and GNOME Shell D-Bus bridge"
+license = "MIT"
+repository = "https://github.com/darkobas2/clipguard"
+readme = "README.md"
+keywords = ["clipboard", "gnome", "wayland", "ghostty", "security"]
+categories = ["command-line-utilities", "gui"]
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal"] }
+zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
