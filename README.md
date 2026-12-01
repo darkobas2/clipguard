@@ -34,6 +34,12 @@ cargo install --path .
 # Install the embedded GNOME Shell extension AND apply Ghostty 1.4 unified clipboard config:
 clipguard install --all
 
+# Customize mouse/selection behavior (re-running updates the ClipGuard block in-place):
+clipguard install --ghostty \
+  --right-click context-menu \
+  --middle-click clipboard-paste \
+  --copy-on-select both
+
 # Verify your setup:
 clipguard doctor
 ```

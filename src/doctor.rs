@@ -26,44 +26,58 @@ fn command_exists(bin: &str) -> bool {
 }
 
 pub fn audit_ghostty_config(content: &str) -> Vec<CheckResult> {
-    let rules = [
-        ("Ghostty copy-on-select", "copy-on-select", "both"),
-        ("Ghostty mouse-shift-capture", "mouse-shift-capture", "never"),
-        ("Ghostty Shift+Insert paste", "shift+insert=paste_from_clipboard", ""),
-        ("Ghostty OSC 52 read guard", "clipboard-read", "ask"),
+    let rules: [(&str, &str, &[&str]); 6] = [
+        (
+            "Ghostty copy-on-select",
+            "copy-on-select",
+            &["both", "clipboard", "primary", "none"],
+        ),
+        ("Ghostty mouse-shift-capture", "mouse-shift-capture", &["never"]),
+        (
+            "Ghostty right-click-action",
+            "right-click-action",
+            &["context-menu", "ignore", "copy", "paste", "copy-or-paste"],
+        ),
+        (
+            "Ghostty middle-click-action",
+            "middle-click-action",
+            &["clipboard-paste", "primary-paste", "ignore"],
+        ),
+        ("Ghostty Shift+Insert paste", "shift+insert=paste_from_clipboard", &[]),
+        ("Ghostty OSC 52 read guard", "clipboard-read", &["ask", "deny"]),
     ];
 
     let mut out = Vec::new();
-    for (label, key, expected) in rules {
-        let matched = content.lines().any(|line| {
+    for (label, key, allowed) in rules {
+        let mut found_val: Option<String> = None;
+        for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') || trimmed.is_empty() {
-                return false;
+                continue;
             }
-            if expected.is_empty() {
-                trimmed.contains(key)
-            } else if let Some((k, v)) = trimmed.split_once('=') {
-                k.trim() == key && v.trim() == expected
-            } else {
-                false
+            if allowed.is_empty() {
+                if trimmed.contains(key) {
+                    found_val = Some(key.to_string());
+                }
+            } else if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == key
+                && allowed.contains(&v.trim())
+            {
+                found_val = Some(v.trim().to_string());
             }
-        });
+        }
 
         out.push(CheckResult {
             label: label.to_string(),
-            status: if matched {
+            status: if found_val.is_some() {
                 CheckStatus::Ok
             } else {
                 CheckStatus::Warn
             },
-            detail: if matched {
-                if expected.is_empty() {
-                    format!("{key} configured")
-                } else {
-                    format!("{key} = {expected}")
-                }
-            } else {
-                "not set — run `clipguard install --ghostty`".to_string()
+            detail: match found_val {
+                Some(v) if allowed.is_empty() => format!("{v} configured"),
+                Some(v) => format!("{key} = {v}"),
+                None => "not set — run `clipguard install --ghostty`".to_string(),
             },
         });
     }
@@ -175,6 +189,8 @@ mod tests {
         let cfg = "\
             copy-on-select = both\n\
             mouse-shift-capture = never\n\
+            right-click-action = context-menu\n\
+            middle-click-action = clipboard-paste\n\
             keybind = shift+insert=paste_from_clipboard\n\
             clipboard-read = ask\n\
         ";

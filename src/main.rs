@@ -4,6 +4,7 @@ mod install;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
+use install::{CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction};
 
 #[derive(Parser)]
 #[command(
@@ -58,12 +59,21 @@ struct InstallArgs {
     /// Install the GNOME Shell 51 extension
     #[arg(long)]
     extension: bool,
-    /// Append unified clipboard settings to ~/.config/ghostty/config (with backup)
+    /// Apply unified clipboard settings to ~/.config/ghostty/config (with backup)
     #[arg(long)]
     ghostty: bool,
     /// Install both the GNOME Shell extension and Ghostty config
     #[arg(long)]
     all: bool,
+    /// Ghostty copy-on-select behavior
+    #[arg(long, value_enum, default_value_t = CopyOnSelect::Both)]
+    copy_on_select: CopyOnSelect,
+    /// Ghostty right-click behavior (default disables right-click paste)
+    #[arg(long, value_enum, default_value_t = RightClickAction::ContextMenu)]
+    right_click: RightClickAction,
+    /// Ghostty middle-click behavior (default pastes from CLIPBOARD)
+    #[arg(long, value_enum, default_value_t = MiddleClickAction::ClipboardPaste)]
+    middle_click: MiddleClickAction,
 }
 
 #[tokio::main]
@@ -105,7 +115,11 @@ async fn main() -> Result<()> {
                 install::install_extension()?;
             }
             if do_ghostty {
-                install::install_ghostty_config()?;
+                install::install_ghostty_config(GhosttyOptions {
+                    copy_on_select: args.copy_on_select,
+                    right_click: args.right_click,
+                    middle_click: args.middle_click,
+                })?;
             }
         }
         Commands::Uninstall => {
