@@ -114,9 +114,18 @@ pub fn extension_dir() -> Result<PathBuf> {
     Ok(data.join("gnome-shell/extensions").join(EXTENSION_UUID))
 }
 
-pub fn ghostty_config_path() -> Result<PathBuf> {
+pub fn ghostty_config_paths() -> Result<[PathBuf; 2]> {
     let cfg = dirs::config_dir().context("could not resolve XDG_CONFIG_HOME / ~/.config")?;
-    Ok(cfg.join("ghostty/config"))
+    Ok([cfg.join("ghostty/config"), cfg.join("ghostty/config.ghostty")])
+}
+
+pub fn ghostty_config_path() -> Result<PathBuf> {
+    let [legacy, preferred] = ghostty_config_paths()?;
+    if preferred.exists() {
+        Ok(preferred)
+    } else {
+        Ok(legacy)
+    }
 }
 
 pub fn terminator_config_path() -> Result<PathBuf> {
