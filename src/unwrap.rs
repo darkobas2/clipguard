@@ -519,7 +519,6 @@ pub fn unwrap_text(input: &str, mode: UnwrapMode) -> String {
             let mut prev_had_backslash_no_space = false;
             let mut prev_had_backslash_with_space = false;
             let mut prev_indent: usize = 0;
-            let mut prev_len: usize = 0;
 
             for (indent, line) in lines {
                 let (piece, bs_with_space, bs_no_space) =
@@ -548,9 +547,7 @@ pub fn unwrap_text(input: &str, mode: UnwrapMode) -> String {
                             && !prev_expects_continuation_without_semicolon(&out)
                             && !starts_continuation_punct
                             && (is_clause_separator_keyword(first_word)
-                                || (indent <= prev_indent
-                                    && prev_len < 68
-                                    && looks_like_new_command(piece)));
+                                || (indent <= prev_indent && looks_like_new_command(piece)));
 
                         if needs_semicolon {
                             out.push_str(" ; ");
@@ -564,7 +561,6 @@ pub fn unwrap_text(input: &str, mode: UnwrapMode) -> String {
                 prev_had_backslash_with_space = bs_with_space;
                 prev_had_backslash_no_space = bs_no_space;
                 prev_indent = indent;
-                prev_len = piece.chars().count();
             }
             out
         }
@@ -731,6 +727,15 @@ mod tests {
         assert_eq!(
             unwrap_text(input, UnwrapMode::Smart),
             "echo \"hello git status\""
+        );
+    }
+
+    #[test]
+    fn joins_long_command_followed_by_second_command_with_semicolon() {
+        let input = "python3 /home/user/.cache/sessions/7447890e-f1e5-46c9-ba16-13ce33936551/scratch/migrate_policy.py\nclipguard status --json\n";
+        assert_eq!(
+            unwrap_text(input, UnwrapMode::Smart),
+            "python3 /home/user/.cache/sessions/7447890e-f1e5-46c9-ba16-13ce33936551/scratch/migrate_policy.py ; clipguard status --json"
         );
     }
 }

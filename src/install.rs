@@ -643,8 +643,16 @@ pub fn apply_ghostty_config(path: &Path, opts: GhosttyOptions) -> Result<bool> {
         out.push_str(&block);
         out.push_str(&existing[after_end..]);
         out
-    } else if existing.contains(LEGACY_MARKER) {
-        return Ok(false);
+    } else if let Some(legacy_pos) = existing.find(LEGACY_MARKER) {
+        // Migrate legacy v0.1 ClipGuard block to the managed BEGIN/END block.
+        let line_start = existing[..legacy_pos]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let mut out = String::with_capacity(line_start + block.len());
+        out.push_str(&existing[..line_start]);
+        out.push_str(&block);
+        out
     } else {
         let mut out = existing.clone();
         if !out.is_empty() && !out.ends_with('\n') {
@@ -720,6 +728,19 @@ mod tests {
         assert!(updated.contains("right-click-action = ignore"));
         assert!(updated.contains("middle-click-action = ignore"));
         assert_eq!(updated.matches(BLOCK_BEGIN).count(), 1);
+
+        // Migrates legacy v0.1 block in-place while preserving user settings above it
+        fs::write(
+            &cfg,
+            "font-size = 13\n\n# === ClipGuard: Unified Clipboard Config for Ghostty 1.4+ ===\ncopy-on-select = both\n",
+        )
+        .unwrap();
+        assert!(apply_ghostty_config(&cfg, defaults).unwrap());
+        let migrated = fs::read_to_string(&cfg).unwrap();
+        assert!(migrated.contains("font-size = 13"));
+        assert!(migrated.contains(BLOCK_BEGIN));
+        assert!(migrated.contains("middle-click-action = clipboard-paste"));
+        assert!(!migrated.contains(LEGACY_MARKER));
 
         let _ = fs::remove_dir_all(&dir);
     }
