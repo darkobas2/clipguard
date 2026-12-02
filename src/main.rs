@@ -1,12 +1,15 @@
 mod dbus;
 mod doctor;
 mod install;
+mod unwrap;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use install::{
-    CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction, TerminatorOptions,
+    CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction, ShellTarget,
+    TerminatorOptions,
 };
+use unwrap::{UnwrapMode, UnwrapOptions};
 
 #[derive(Parser)]
 #[command(
@@ -35,12 +38,36 @@ enum Commands {
     },
     /// Clear CLIPBOARD, PRIMARY, or both buffers
     Clear(ClearArgs),
-    /// Audit desktop session, Ghostty config, wl-clipboard, and extension state
+    /// Unwrap multi-line TUI/terminal clipboard text into a clean single-line command
+    Unwrap(UnwrapArgs),
+    /// Audit desktop session, Ghostty config, wl-clipboard, shell keybinds, and extension state
     Doctor,
-    /// Install the embedded GNOME Shell extension and/or Ghostty unified clipboard config
+    /// Install the embedded GNOME Shell extension, terminal configs, and/or shell unwrap keybinds
     Install(InstallArgs),
     /// Disable and remove the ClipGuard GNOME Shell extension
     Uninstall,
+}
+
+#[derive(Args)]
+struct UnwrapArgs {
+    /// Join all lines with no spaces (ideal for wrapped URLs, hashes, tokens, long paths)
+    #[arg(long, conflicts_with = "space")]
+    tight: bool,
+    /// Join all lines with a single space
+    #[arg(long, conflicts_with = "tight")]
+    space: bool,
+    /// Read/write PRIMARY selection instead of CLIPBOARD
+    #[arg(long)]
+    primary: bool,
+    /// Read text from stdin instead of the clipboard
+    #[arg(long)]
+    stdin: bool,
+    /// Print unwrapped text to stdout instead of updating the clipboard
+    #[arg(long)]
+    stdout: bool,
+    /// Leave intentional multi-line scripts (heredocs / shebangs) untouched
+    #[arg(long)]
+    preserve_scripts: bool,
 }
 
 #[derive(Args)]
@@ -67,7 +94,13 @@ struct InstallArgs {
     /// Apply unified clipboard settings to ~/.config/terminator/config (with backup)
     #[arg(long)]
     terminator: bool,
-    /// Install the GNOME Shell extension, Ghostty config, and Terminator config
+    /// Install Alt+V / Alt+Shift+V unwrapped-paste shell keybinds (bash/zsh/fish, with backup)
+    #[arg(long)]
+    shell: bool,
+    /// Target shell for --shell (defaults to $SHELL)
+    #[arg(long, value_enum, default_value_t = ShellTarget::Auto)]
+    shell_target: ShellTarget,
+    /// Install the GNOME Shell extension, Ghostty config, Terminator config, and shell keybinds
     #[arg(long)]
     all: bool,
     /// Ghostty copy-on-select behavior
@@ -110,14 +143,31 @@ async fn main() -> Result<()> {
                 println!("Cleared {target}.");
             }
         }
+        Commands::Unwrap(args) => {
+            let mode = if args.tight {
+                UnwrapMode::Tight
+            } else if args.space {
+                UnwrapMode::Space
+            } else {
+                UnwrapMode::Smart
+            };
+            unwrap::run_unwrap(UnwrapOptions {
+                mode,
+                primary: args.primary,
+                stdin: args.stdin,
+                stdout: args.stdout,
+                preserve_scripts: args.preserve_scripts,
+            })?;
+        }
         Commands::Doctor => {
             doctor::print_doctor();
         }
         Commands::Install(args) => {
-            let any_selected = args.extension || args.ghostty || args.terminator;
+            let any_selected = args.extension || args.ghostty || args.terminator || args.shell;
             let do_ext = args.all || args.extension || !any_selected;
             let do_ghostty = args.all || args.ghostty;
             let do_terminator = args.all || args.terminator;
+            let do_shell = args.all || args.shell;
             let opts = GhosttyOptions {
                 copy_on_select: args.copy_on_select,
                 right_click: args.right_click,
@@ -131,6 +181,9 @@ async fn main() -> Result<()> {
             }
             if do_terminator {
                 install::install_terminator_config(TerminatorOptions::from(opts))?;
+            }
+            if do_shell {
+                install::install_shell_keybind(args.shell_target)?;
             }
         }
         Commands::Uninstall => {

@@ -124,6 +124,262 @@ pub fn terminator_config_path() -> Result<PathBuf> {
     Ok(cfg.join("terminator/config"))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ShellTarget {
+    /// Detect from $SHELL (defaults to bash)
+    #[default]
+    Auto,
+    Bash,
+    Zsh,
+    Fish,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl fmt::Display for ResolvedShell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bash => write!(f, "bash"),
+            Self::Zsh => write!(f, "zsh"),
+            Self::Fish => write!(f, "fish"),
+        }
+    }
+}
+
+impl ShellTarget {
+    pub fn resolve(self) -> ResolvedShell {
+        match self {
+            Self::Bash => ResolvedShell::Bash,
+            Self::Zsh => ResolvedShell::Zsh,
+            Self::Fish => ResolvedShell::Fish,
+            Self::Auto => detect_shell_from_env(),
+        }
+    }
+}
+
+pub fn detect_shell_from_env() -> ResolvedShell {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let name = Path::new(&shell)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    match name {
+        "zsh" => ResolvedShell::Zsh,
+        "fish" => ResolvedShell::Fish,
+        _ => ResolvedShell::Bash,
+    }
+}
+
+pub fn shell_config_path(shell: ResolvedShell) -> Result<PathBuf> {
+    match shell {
+        ResolvedShell::Bash => {
+            let home = dirs::home_dir().context("could not resolve HOME directory")?;
+            Ok(home.join(".bashrc"))
+        }
+        ResolvedShell::Zsh => {
+            if let Ok(zdotdir) = std::env::var("ZDOTDIR")
+                && !zdotdir.is_empty()
+            {
+                return Ok(PathBuf::from(zdotdir).join(".zshrc"));
+            }
+            let home = dirs::home_dir().context("could not resolve HOME directory")?;
+            Ok(home.join(".zshrc"))
+        }
+        ResolvedShell::Fish => {
+            let cfg = dirs::config_dir().context("could not resolve XDG_CONFIG_HOME / ~/.config")?;
+            Ok(cfg.join("fish/conf.d/clipguard.fish"))
+        }
+    }
+}
+
+pub fn render_shell_block(shell: ResolvedShell) -> String {
+    match shell {
+        ResolvedShell::Bash => format!(
+            "{BLOCK_BEGIN}\n\
+             # Managed by clipguard (`clipguard install --shell` to update)\n\
+             # Auto-unwraps multi-line middle-click / Ctrl+Shift+V bracketed pastes (preserves heredocs)\n\
+             # Alt+V: smart-unwrap clipboard into prompt | Alt+Shift+V: tight-unwrap (URLs/tokens)\n\
+             if [[ $- == *i* ]]; then\n\
+               _clipguard_bracketed_paste() {{\n\
+                 local buf=\"\" chunk=\"\"\n\
+                 while IFS= read -r -s -d '~' -t 0.5 chunk; do\n\
+                   buf+=\"${{chunk}}~\"\n\
+                   if [[ \"$buf\" == *$'\\e[201~' ]]; then\n\
+                     buf=\"${{buf%$'\\e[201~'}}\"\n\
+                     chunk=\"\"\n\
+                     break\n\
+                   fi\n\
+                   chunk=\"\"\n\
+                 done\n\
+                 buf+=\"$chunk\"\n\
+                 local out=\"$buf\"\n\
+                 if [[ \"$buf\" == *$'\\n'* || \"$buf\" == *$'\\r'* || \"$buf\" == *$'\\f'* ]]; then\n\
+                   out=\"$(printf '%s' \"$buf\" | clipguard unwrap --stdin --stdout --preserve-scripts 2>/dev/null)\" || out=\"$buf\"\n\
+                 fi\n\
+                 READLINE_LINE=\"${{READLINE_LINE:0:$READLINE_POINT}}${{out}}${{READLINE_LINE:$READLINE_POINT}}\"\n\
+                 READLINE_POINT=$((READLINE_POINT + ${{#out}}))\n\
+               }}\n\
+               _clipguard_paste_unwrap() {{\n\
+                 local unwrapped\n\
+                 unwrapped=\"$(clipguard unwrap --stdout 2>/dev/null)\" || return\n\
+                 READLINE_LINE=\"${{READLINE_LINE:0:$READLINE_POINT}}${{unwrapped}}${{READLINE_LINE:$READLINE_POINT}}\"\n\
+                 READLINE_POINT=$((READLINE_POINT + ${{#unwrapped}}))\n\
+               }}\n\
+               _clipguard_paste_unwrap_tight() {{\n\
+                 local unwrapped\n\
+                 unwrapped=\"$(clipguard unwrap --tight --stdout 2>/dev/null)\" || return\n\
+                 READLINE_LINE=\"${{READLINE_LINE:0:$READLINE_POINT}}${{unwrapped}}${{READLINE_LINE:$READLINE_POINT}}\"\n\
+                 READLINE_POINT=$((READLINE_POINT + ${{#unwrapped}}))\n\
+               }}\n\
+               bind 'set enable-bracketed-paste on'\n\
+               bind -x '\"\\e[200~\": _clipguard_bracketed_paste'\n\
+               bind -x '\"\\ev\": _clipguard_paste_unwrap'\n\
+               bind -x '\"\\eV\": _clipguard_paste_unwrap_tight'\n\
+             fi\n\
+             {BLOCK_END}\n"
+        ),
+        ResolvedShell::Zsh => format!(
+            "{BLOCK_BEGIN}\n\
+             # Managed by clipguard (`clipguard install --shell` to update)\n\
+             # Auto-unwraps multi-line middle-click / Ctrl+Shift+V bracketed pastes (preserves heredocs)\n\
+             # Alt+V: smart-unwrap clipboard into prompt | Alt+Shift+V: tight-unwrap (URLs/tokens)\n\
+             if [[ -o interactive ]]; then\n\
+               _clipguard_bracketed_paste() {{\n\
+                 local pasted=\"\"\n\
+                 zle .bracketed-paste pasted\n\
+                 if [[ \"$pasted\" == *$'\\n'* || \"$pasted\" == *$'\\r'* || \"$pasted\" == *$'\\f'* ]]; then\n\
+                   local unwrapped\n\
+                   unwrapped=\"$(printf '%s' \"$pasted\" | clipguard unwrap --stdin --stdout --preserve-scripts 2>/dev/null)\" && pasted=\"$unwrapped\"\n\
+                 fi\n\
+                 LBUFFER+=\"$pasted\"\n\
+               }}\n\
+               _clipguard_paste_unwrap() {{\n\
+                 local unwrapped\n\
+                 unwrapped=\"$(clipguard unwrap --stdout 2>/dev/null)\" || return\n\
+                 LBUFFER+=\"$unwrapped\"\n\
+               }}\n\
+               _clipguard_paste_unwrap_tight() {{\n\
+                 local unwrapped\n\
+                 unwrapped=\"$(clipguard unwrap --tight --stdout 2>/dev/null)\" || return\n\
+                 LBUFFER+=\"$unwrapped\"\n\
+               }}\n\
+               zle -N bracketed-paste _clipguard_bracketed_paste\n\
+               zle -N _clipguard_paste_unwrap\n\
+               zle -N _clipguard_paste_unwrap_tight\n\
+               bindkey '\\ev' _clipguard_paste_unwrap\n\
+               bindkey '\\eV' _clipguard_paste_unwrap_tight\n\
+             fi\n\
+             {BLOCK_END}\n"
+        ),
+        ResolvedShell::Fish => format!(
+            "{BLOCK_BEGIN}\n\
+             # Managed by clipguard (`clipguard install --shell` to update)\n\
+             # Alt+V: smart-unwrap clipboard into prompt | Alt+Shift+V: tight-unwrap (URLs/tokens)\n\
+             if status is-interactive\n\
+                 function _clipguard_paste_unwrap\n\
+                     set -l unwrapped (clipguard unwrap --stdout 2>/dev/null | string collect)\n\
+                     if test -n \"$unwrapped\"\n\
+                         commandline -i -- $unwrapped\n\
+                     end\n\
+                 end\n\
+                 function _clipguard_paste_unwrap_tight\n\
+                     set -l unwrapped (clipguard unwrap --tight --stdout 2>/dev/null | string collect)\n\
+                     if test -n \"$unwrapped\"\n\
+                         commandline -i -- $unwrapped\n\
+                     end\n\
+                 end\n\
+                 bind \\ev _clipguard_paste_unwrap\n\
+                 bind \\eV _clipguard_paste_unwrap_tight\n\
+             end\n\
+             {BLOCK_END}\n"
+        ),
+    }
+}
+
+pub fn install_shell_keybind(target: ShellTarget) -> Result<()> {
+    let shell = target.resolve();
+    let path = shell_config_path(shell)?;
+    let changed = apply_shell_config(&path, shell)?;
+    if changed {
+        println!(
+            "Installed ClipGuard unwrap keybinds (Alt+V / Alt+Shift+V) for {shell} in {}",
+            path.display()
+        );
+        match shell {
+            ResolvedShell::Bash => println!("Reload with: source {}", path.display()),
+            ResolvedShell::Zsh => println!("Reload with: source {}", path.display()),
+            ResolvedShell::Fish => println!("Open a new fish shell (or run `source {}`).", path.display()),
+        }
+    } else {
+        println!(
+            "Shell unwrap keybinds for {shell} already up to date: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn apply_shell_config(path: &Path, shell: ResolvedShell) -> Result<bool> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let block = render_shell_block(shell);
+    if !path.exists() {
+        fs::write(path, &block).with_context(|| format!("failed to write {}", path.display()))?;
+        return Ok(true);
+    }
+
+    let existing =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+
+    let updated = if let (Some(start), Some(end)) =
+        (existing.find(BLOCK_BEGIN), existing.find(BLOCK_END))
+    {
+        let after_end = end + BLOCK_END.len();
+        let after_end = existing[after_end..]
+            .strip_prefix('\n')
+            .map(|_| after_end + 1)
+            .unwrap_or(after_end);
+        let mut out = String::with_capacity(existing.len() + block.len());
+        out.push_str(&existing[..start]);
+        out.push_str(&block);
+        out.push_str(&existing[after_end..]);
+        out
+    } else {
+        let mut out = existing.clone();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&block);
+        out
+    };
+
+    if updated == existing {
+        return Ok(false);
+    }
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = path.with_extension(format!("bak.{ts}"));
+    fs::copy(path, &backup)
+        .with_context(|| format!("failed to back up to {}", backup.display()))?;
+    println!("Backed up existing {shell} config to {}", backup.display());
+
+    fs::write(path, updated).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(true)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TerminatorOptions {
     pub copy_on_selection: bool,
@@ -503,5 +759,32 @@ mod tests {
         assert!(updated.contains("disable_mouse_paste = True"));
         assert!(updated.contains("copy_on_selection = False"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_config_install_is_idempotent_across_shells() {
+        for (shell, expected_marker) in [
+            (ResolvedShell::Bash, "bind -x '\"\\ev\": _clipguard_paste_unwrap'"),
+            (ResolvedShell::Zsh, "bindkey '\\ev' _clipguard_paste_unwrap"),
+            (ResolvedShell::Fish, "bind \\ev _clipguard_paste_unwrap"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "clipguard-test-shell-{shell}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let cfg = dir.join("rc");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(&cfg, "# existing rc\n").unwrap();
+
+            assert!(apply_shell_config(&cfg, shell).unwrap());
+            assert!(!apply_shell_config(&cfg, shell).unwrap());
+
+            let content = fs::read_to_string(&cfg).unwrap();
+            assert!(content.contains("# existing rc"));
+            assert!(content.contains(expected_marker));
+            assert_eq!(content.matches(BLOCK_BEGIN).count(), 1);
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

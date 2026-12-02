@@ -14,10 +14,11 @@ Zero-read Linux clipboard status indicator, Ghostty 1.4 / TUI harness unifier, a
 
 ## Security Guarantee (Zero-Read)
 
-ClipGuard **never reads, transfers, logs, or persists clipboard contents**:
+ClipGuard's passive indicator and D-Bus bridge **never read, transfer, log, or persist clipboard contents**:
 - Inspects only offered MIME type names (`get_mimetypes()`).
 - Detects password-manager secret hints (`x-kde-passwordManagerHint`, `application/x-password`, etc.) and flags them with `🔒`.
 - Never calls `read_async()`, `transfer_async()`, `get_text()`, or `get_content()`.
+- The explicit, user-triggered `clipguard unwrap` command checks `wl-paste --list-types` first and **refuses** to read if any secret/password-manager MIME hint is present.
 
 ## Top-Bar Indicator
 
@@ -53,6 +54,19 @@ clipguard status            # Show CLIPBOARD & PRIMARY metadata
 clipguard status --json     # JSON metadata output
 clipguard watch             # Stream live changes over D-Bus
 clipguard clear --both      # Clear CLIPBOARD and PRIMARY
-clipguard doctor            # Audit Ghostty, wl-clipboard, and extension
+clipguard unwrap            # Unwrap multi-line TUI clipboard command in-place
+clipguard unwrap --tight    # Join wrapped URL/token/hash with no spaces
+clipguard unwrap --stdout   # Print unwrapped text without modifying clipboard
+clipguard install --shell   # Bind Alt+V (smart) & Alt+Shift+V (tight) in bash/zsh/fish
+clipguard doctor            # Audit Ghostty, Terminator, wl-clipboard, shell, and extension
 clipguard uninstall         # Disable and remove the GNOME Shell extension
 ```
+
+## Fixing Multi-Line TUI Harness Copy/Paste
+
+TUI harnesses (Claude Code, OpenCode, `agy`, etc.) render output inside fixed-width layout boxes with hard newlines, gutters (`│`, `▎`), and page/frame dividers. After running `clipguard install --shell`:
+
+- **Middle-click, `Ctrl+Shift+V`, or `Shift+Insert`** (Bash & Zsh): Automatically unwraps multi-line bracketed pastes into a clean single-line command without executing it (while preserving intentional heredocs like `cat <<EOF` and `#!` scripts, and never reading the clipboard in the background).
+- **`Alt+V`**: Explicitly smart-unwraps `CLIPBOARD` into your prompt.
+- **`Alt+Shift+V`**: Tight-joins wrapped URLs, hashes, or long tokens with no spaces.
+- **`clipguard unwrap`**: Cleans `CLIPBOARD` and `PRIMARY` in-place before pasting into any app.

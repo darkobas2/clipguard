@@ -1,4 +1,7 @@
-use crate::install::{EXTENSION_UUID, extension_dir, ghostty_config_path, terminator_config_path};
+use crate::install::{
+    EXTENSION_UUID, detect_shell_from_env, extension_dir, ghostty_config_path, shell_config_path,
+    terminator_config_path,
+};
 use std::env;
 use std::fs;
 use std::process::Command;
@@ -236,6 +239,40 @@ pub fn run_doctor() -> Vec<CheckResult> {
                 detail: e.to_string(),
             }),
         }
+    }
+
+    let shell = detect_shell_from_env();
+    match shell_config_path(shell) {
+        Ok(path) if path.exists() => match fs::read_to_string(&path) {
+            Ok(content) if content.contains("_clipguard_paste_unwrap") => results.push(CheckResult {
+                label: format!("Shell unwrap ({shell})"),
+                status: CheckStatus::Ok,
+                detail: format!(
+                    "auto-unwrap middle-click/paste + Alt+V configured in {}",
+                    path.display()
+                ),
+            }),
+            Ok(_) => results.push(CheckResult {
+                label: format!("Shell unwrap ({shell})"),
+                status: CheckStatus::Warn,
+                detail: "not set — run `clipguard install --shell` for Alt+V unwrapped paste".into(),
+            }),
+            Err(e) => results.push(CheckResult {
+                label: format!("Shell unwrap ({shell})"),
+                status: CheckStatus::Warn,
+                detail: format!("could not read {}: {e}", path.display()),
+            }),
+        },
+        Ok(_) => results.push(CheckResult {
+            label: format!("Shell unwrap ({shell})"),
+            status: CheckStatus::Warn,
+            detail: "not set — run `clipguard install --shell` for Alt+V unwrapped paste".into(),
+        }),
+        Err(e) => results.push(CheckResult {
+            label: format!("Shell unwrap ({shell})"),
+            status: CheckStatus::Warn,
+            detail: e.to_string(),
+        }),
     }
 
     results
