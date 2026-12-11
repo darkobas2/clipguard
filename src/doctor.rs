@@ -1,6 +1,6 @@
 use crate::install::{
-    EXTENSION_UUID, detect_shell_from_env, extension_dir, ghostty_config_paths, shell_config_path,
-    terminator_config_path,
+    EXTENSION_UUID, detect_shell_from_env, extension_dir, ghostty_config_paths, read_mirror_config,
+    shell_config_path, terminator_config_path,
 };
 use std::env;
 use std::fs;
@@ -93,8 +93,13 @@ pub fn audit_ghostty_config(content: &str) -> Vec<CheckResult> {
 }
 
 pub fn audit_terminator_config(content: &str) -> Vec<CheckResult> {
-    let rules: [(&str, &str, &[&str]); 3] = [
+    let rules: [(&str, &str, &[&str]); 4] = [
         ("Terminator putty_paste_style", "putty_paste_style", &["False"]),
+        (
+            "Terminator middle-click paste",
+            "putty_paste_style_source_clipboard",
+            &["True", "False"],
+        ),
         (
             "Terminator disable_mouse_paste",
             "disable_mouse_paste",
@@ -199,6 +204,17 @@ pub fn run_doctor() -> Vec<CheckResult> {
             detail: "not installed — run `clipguard install --extension`".into(),
         }),
     }
+
+    let mirror_on = read_mirror_config();
+    results.push(CheckResult {
+        label: "Clipboard mirror (C ↔ P)".into(),
+        status: CheckStatus::Ok,
+        detail: if mirror_on {
+            "enabled (plain/rich text synced; 🔒 secrets, files & images skipped)".into()
+        } else {
+            "disabled (zero-read default — run `clipguard mirror on` to sync C ↔ P)".into()
+        },
+    });
 
     match ghostty_config_paths() {
         Ok(paths) => {

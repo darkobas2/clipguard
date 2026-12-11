@@ -12,18 +12,20 @@ Zero-read Linux clipboard status indicator, Ghostty 1.4 / TUI harness unifier, a
   - Required on GNOME Wayland because Mutter 51 does not expose `ext_data_control_manager_v1` to standalone processes.
   - Listens strictly to `Meta.Selection::owner-changed`, renders top-bar `C` / `P` pills, and exports metadata over D-Bus.
 
-## Security Guarantee (Zero-Read)
+## Security Guarantee (Zero-Read by Default + Secret-Safe Optional Mirror)
 
-ClipGuard's passive indicator and D-Bus bridge **never read, transfer, log, or persist clipboard contents**:
+By default, ClipGuard's indicator and D-Bus bridge **never read, transfer, log, or persist clipboard contents**:
 - Inspects only offered MIME type names (`get_mimetypes()`).
 - Detects password-manager secret hints (`x-kde-passwordManagerHint`, `application/x-password`, etc.) and flags them with `🔒`.
-- Never calls `read_async()`, `transfer_async()`, `get_text()`, or `get_content()`.
+- Never calls `read_async()`, `transfer_async()`, `get_text()`, or `get_content()` while mirror mode is off.
+- **Optional `C ↔ P` Text Mirror (`clipguard mirror on` or top-bar menu switch):** Syncs plain/rich text between `CLIPBOARD` and `PRIMARY` (so TUI OSC 52 / `wl-copy` copies from OpenCode, Claude Code, `agy`, etc. also populate `PRIMARY` for middle-click / `Shift+Insert` in Terminator and GTK apps), while **still checking MIME types first and refusing to read or mirror `🔒` secrets, copied files/URIs, images, or binary data**.
 - The explicit, user-triggered `clipguard unwrap` command checks `wl-paste --list-types` first and **refuses** to read if any secret/password-manager MIME hint is present.
 
 ## Top-Bar Indicator
 
 - **Blue `●C` / `●P`** — active and **most recently updated**
-- **Grey `C` / `P`** — active (older)
+- **`⇄` between `C` and `P`** — optional `C ↔ P` text mirroring is enabled
+- **Grey `C` / `P`** — active (older or mirrored)
 - **Dim `C` / `P`** — empty
 - **Yellow `C🔒` / `P🔒`** — marked sensitive/secret by a password manager
 
@@ -34,6 +36,9 @@ cargo install --path .
 
 # Install the embedded GNOME Shell extension AND apply Ghostty + Terminator unified clipboard configs:
 clipguard install --all
+
+# Or also enable optional C ↔ P plain-text mirroring during install:
+clipguard install --all --mirror
 
 # Or target a single terminal and customize mouse/selection behavior (updates in-place with backup):
 clipguard install --ghostty --terminator \
@@ -50,9 +55,12 @@ clipguard doctor
 ## Usage
 
 ```bash
-clipguard status            # Show CLIPBOARD & PRIMARY metadata
+clipguard status            # Show CLIPBOARD, PRIMARY & MIRROR metadata
 clipguard status --json     # JSON metadata output
 clipguard watch             # Stream live changes over D-Bus
+clipguard mirror on         # Enable optional C ↔ P text mirroring (skips 🔒 secrets/files/images)
+clipguard mirror off        # Return to strict zero-read mode
+clipguard mirror toggle     # Toggle C ↔ P text mirroring
 clipguard clear --both      # Clear CLIPBOARD and PRIMARY
 clipguard unwrap            # Unwrap multi-line TUI clipboard command in-place
 clipguard unwrap --tight    # Join wrapped URL/token/hash with no spaces
@@ -67,6 +75,7 @@ clipguard uninstall         # Disable and remove the GNOME Shell extension
 TUI harnesses (Claude Code, OpenCode, `agy`, etc.) render output inside fixed-width layout boxes with hard newlines, gutters (`│`, `▎`), and page/frame dividers. After running `clipguard install --shell`:
 
 - **Middle-click, `Ctrl+Shift+V`, or `Shift+Insert`** (Bash & Zsh): Automatically unwraps multi-line bracketed pastes into a clean single-line command without executing it (while preserving intentional heredocs like `cat <<EOF` and `#!` scripts, and never reading the clipboard in the background).
+- **Inside mouse-capturing TUIs (`Shift + drag` & `Shift + middle-click`)**: When a TUI harness (Claude Code, OpenCode, `agy`, `tmux`, `nvim`) enables mouse reporting, plain clicks are forwarded to the TUI — hold **`Shift` + drag** to select and **`Shift` + middle-click** (or `Ctrl+Shift+V`) to paste in both Ghostty and Terminator.
 - **`Alt+V`**: Explicitly smart-unwraps `CLIPBOARD` into your prompt.
 - **`Alt+Shift+V`**: Tight-joins wrapped URLs, hashes, or long tokens with no spaces.
 - **`clipguard unwrap`**: Cleans `CLIPBOARD` and `PRIMARY` in-place before pasting into any app.

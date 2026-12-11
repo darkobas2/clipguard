@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -131,6 +132,48 @@ pub fn ghostty_config_path() -> Result<PathBuf> {
 pub fn terminator_config_path() -> Result<PathBuf> {
     let cfg = dirs::config_dir().context("could not resolve XDG_CONFIG_HOME / ~/.config")?;
     Ok(cfg.join("terminator/config"))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct ClipGuardConfig {
+    #[serde(default)]
+    mirror: bool,
+}
+
+pub fn clipguard_config_path() -> Result<PathBuf> {
+    let cfg = dirs::config_dir().context("could not resolve XDG_CONFIG_HOME / ~/.config")?;
+    Ok(cfg.join("clipguard/config.json"))
+}
+
+pub fn read_mirror_config_at(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<ClipGuardConfig>(&raw)
+        .map(|c| c.mirror)
+        .unwrap_or(false)
+}
+
+pub fn write_mirror_config_at(path: &Path, enabled: bool) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(&ClipGuardConfig { mirror: enabled })?;
+    fs::write(path, format!("{json}\n"))
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+pub fn read_mirror_config() -> bool {
+    clipguard_config_path()
+        .map(|p| read_mirror_config_at(&p))
+        .unwrap_or(false)
+}
+
+pub fn write_mirror_config(enabled: bool) -> Result<PathBuf> {
+    let path = clipguard_config_path()?;
+    write_mirror_config_at(&path, enabled)?;
+    Ok(path)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -393,6 +436,7 @@ pub fn apply_shell_config(path: &Path, shell: ResolvedShell) -> Result<bool> {
 pub struct TerminatorOptions {
     pub copy_on_selection: bool,
     pub putty_paste_style: bool,
+    pub putty_paste_style_source_clipboard: bool,
     pub disable_mouse_paste: bool,
 }
 
@@ -407,6 +451,10 @@ impl From<GhosttyOptions> for TerminatorOptions {
                 opts.right_click,
                 RightClickAction::Paste | RightClickAction::CopyOrPaste
             ),
+            putty_paste_style_source_clipboard: matches!(
+                opts.middle_click,
+                MiddleClickAction::ClipboardPaste
+            ),
             disable_mouse_paste: matches!(opts.middle_click, MiddleClickAction::Ignore),
         }
     }
@@ -417,10 +465,11 @@ pub fn install_terminator_config(opts: TerminatorOptions) -> Result<()> {
     let changed = apply_terminator_config(&path, opts)?;
     if changed {
         println!(
-            "Applied ClipGuard settings to {} (copy_on_selection={}, putty_paste_style={}, disable_mouse_paste={})",
+            "Applied ClipGuard settings to {} (copy_on_selection={}, putty_paste_style={}, putty_paste_style_source_clipboard={}, disable_mouse_paste={})",
             path.display(),
             opts.copy_on_selection,
             opts.putty_paste_style,
+            opts.putty_paste_style_source_clipboard,
             opts.disable_mouse_paste,
         );
         println!("Restart Terminator for changes to take effect.");
@@ -514,6 +563,13 @@ pub fn apply_terminator_config(path: &Path, opts: TerminatorOptions) -> Result<b
         "  ",
         "putty_paste_style",
         py_bool(opts.putty_paste_style),
+    );
+    upsert_configobj_key(
+        &mut lines,
+        "[global_config]",
+        "  ",
+        "putty_paste_style_source_clipboard",
+        py_bool(opts.putty_paste_style_source_clipboard),
     );
     upsert_configobj_key(
         &mut lines,
@@ -776,6 +832,7 @@ mod tests {
         let content = fs::read_to_string(&cfg).unwrap();
         assert!(content.contains("font = Monospace 11"));
         assert!(content.contains("putty_paste_style = False"));
+        assert!(content.contains("putty_paste_style_source_clipboard = True"));
         assert!(content.contains("disable_mouse_paste = False"));
         assert!(content.contains("copy_on_selection = True"));
 
@@ -786,8 +843,25 @@ mod tests {
         });
         assert!(apply_terminator_config(&cfg, custom).unwrap());
         let updated = fs::read_to_string(&cfg).unwrap();
+        assert!(updated.contains("putty_paste_style_source_clipboard = False"));
         assert!(updated.contains("disable_mouse_paste = True"));
         assert!(updated.contains("copy_on_selection = False"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mirror_config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipguard-test-mirror-cfg-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = dir.join("config.json");
+        assert!(!read_mirror_config_at(&cfg));
+        write_mirror_config_at(&cfg, true).unwrap();
+        assert!(read_mirror_config_at(&cfg));
+        write_mirror_config_at(&cfg, false).unwrap();
+        assert!(!read_mirror_config_at(&cfg));
         let _ = fs::remove_dir_all(&dir);
     }
 

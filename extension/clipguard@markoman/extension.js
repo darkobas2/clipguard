@@ -1,10 +1,15 @@
 /*
- * ClipGuard — Metadata-only clipboard indicator & D-Bus bridge for GNOME Shell (51+).
+ * ClipGuard — Clipboard indicator, optional C ↔ P text mirror & D-Bus bridge for GNOME Shell (51+).
  *
  * Security guarantee:
- *   This extension NEVER calls transfer_async, read_async, get_text, or
- *   get_content on any selection. It inspects ONLY selection-owner change
- *   events and offered MIME type names (get_mimetypes()).
+ *   - By default (mirror disabled), ClipGuard is strictly zero-read: it NEVER
+ *     calls transfer_async, read_async, get_text, or get_content on any
+ *     selection, inspecting ONLY owner-changed events and offered MIME names.
+ *   - When optional C ↔ P text mirroring is enabled by the user, ClipGuard
+ *     still checks offered MIME types FIRST and NEVER reads or mirrors buffers
+ *     with secret/password-manager hints, copied files/URIs, images, or binary
+ *     payloads — only plain/rich text up to 1 MiB is synced, and no text is
+ *     ever logged or retained in memory.
  */
 
 import Clutter from 'gi://Clutter';
@@ -30,6 +35,10 @@ const DBUS_IFACE_XML = `
       <arg type="s" direction="in" name="target"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="SetMirror">
+      <arg type="b" direction="in" name="enabled"/>
+      <arg type="b" direction="out" name="mirror_enabled"/>
+    </method>
     <signal name="Changed">
       <arg type="s" name="json"/>
     </signal>
@@ -39,6 +48,11 @@ const DBUS_IFACE_XML = `
 
 const DBUS_OBJECT_PATH = '/io/github/darkobas2/ClipGuard';
 
+const MIRROR_DEBOUNCE_MS = 30;
+const DUAL_COPY_COALESCE_US = 45_000;
+const MIRROR_SUPPRESS_US = 250_000;
+const MAX_MIRROR_CHARS = 1_048_576;
+
 const SECRET_MIME_PATTERNS = [
     'x-kde-passwordmanagerhint',
     'application/x-password',
@@ -47,6 +61,38 @@ const SECRET_MIME_PATTERNS = [
     'x-secret',
     'password',
 ];
+
+function configFilePath() {
+    return GLib.build_filenamev([GLib.get_user_config_dir(), 'clipguard', 'config.json']);
+}
+
+function loadMirrorPreference() {
+    try {
+        const path = configFilePath();
+        if (!GLib.file_test(path, GLib.FileTest.EXISTS))
+            return false;
+        const [ok, bytes] = GLib.file_get_contents(path);
+        if (!ok || !bytes)
+            return false;
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const parsed = JSON.parse(text);
+        return Boolean(parsed?.mirror);
+    } catch {
+        return false;
+    }
+}
+
+function saveMirrorPreference(enabled) {
+    try {
+        const path = configFilePath();
+        const dir = GLib.path_get_dirname(path);
+        GLib.mkdir_with_parents(dir, 0o700);
+        const payload = `${JSON.stringify({mirror: Boolean(enabled)}, null, 2)}\n`;
+        GLib.file_set_contents(path, payload);
+    } catch {
+        // Best-effort persistence
+    }
+}
 
 /**
  * Classify offered MIME types without ever reading selection bytes.
@@ -80,6 +126,24 @@ function classifyMimeTypes(mimeTypes) {
         return {kind: 'Plain Text', isSecret: false, isEmpty: false};
 
     return {kind: `Data (${mimeTypes[0]})`, isSecret: false, isEmpty: false};
+}
+
+/**
+ * Return true only if the buffer is safe, non-secret text eligible for C ↔ P mirroring.
+ * Excludes secrets, copied files/URIs, images, and non-text binary buffers.
+ * @param {{kind: string, isSecret: boolean, isEmpty: boolean}} info
+ * @param {string[]} mimeTypes
+ * @returns {boolean}
+ */
+function isMirrorableText(info, mimeTypes) {
+    if (!info || info.isEmpty || info.isSecret)
+        return false;
+    if (info.kind !== 'Plain Text' && info.kind !== 'Rich Text')
+        return false;
+    const lower = (mimeTypes || []).map(m => m.toLowerCase());
+    return lower.some(m =>
+        m.startsWith('text/plain') || m === 'utf8_string' || m === 'string' || m === 'text'
+    );
 }
 
 /**
@@ -136,6 +200,7 @@ function makeEmptyBufferState() {
     return {
         isEmpty: true,
         isSecret: false,
+        isMirrored: false,
         kind: 'Empty',
         mimeTypes: [],
         sourceApp: null,
@@ -149,14 +214,20 @@ class ClipGuardIndicator extends PanelMenu.Button {
     _init() {
         super._init(0.0, 'ClipGuard');
 
+        this._destroyed = false;
         this._selection = global.display.get_selection();
+        this._mirrorEnabled = loadMirrorPreference();
+        this._mirrorTimerId = 0;
+        this._expectingMirroredOwner = {clipboard: false, primary: false};
+        this._suppressMirrorUntilUs = {clipboard: 0, primary: 0};
+        this._pendingMirrorSourceApp = {clipboard: null, primary: null};
         this._mostRecent = null; // 'clipboard' | 'primary' | null
         this._state = {
             clipboard: makeEmptyBufferState(),
             primary: makeEmptyBufferState(),
         };
 
-        // Top-bar compact widget: [C pill] [P pill]
+        // Top-bar compact widget: [C pill] [⇄] [P pill]
         this._box = new St.BoxLayout({
             style_class: 'clipguard-panel-box',
             y_align: Clutter.ActorAlign.CENTER,
@@ -168,6 +239,13 @@ class ClipGuardIndicator extends PanelMenu.Button {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
+        this._mirrorIcon = new St.Label({
+            text: '⇄',
+            style_class: 'clipguard-mirror-icon',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: this._mirrorEnabled,
+        });
+
         this._primBadge = new St.Label({
             text: 'P',
             style_class: 'clipguard-badge clipguard-empty',
@@ -175,6 +253,7 @@ class ClipGuardIndicator extends PanelMenu.Button {
         });
 
         this._box.add_child(this._clipBadge);
+        this._box.add_child(this._mirrorIcon);
         this._box.add_child(this._primBadge);
         this.add_child(this._box);
 
@@ -207,6 +286,7 @@ class ClipGuardIndicator extends PanelMenu.Button {
 
     /** D-Bus method: clears 'clipboard', 'primary', or 'both'. */
     Clear(target) {
+        this._cancelMirrorTimer();
         if (target === 'clipboard') {
             this._clearSelection(Meta.SelectionType.SELECTION_CLIPBOARD);
             return true;
@@ -223,10 +303,51 @@ class ClipGuardIndicator extends PanelMenu.Button {
         return false;
     }
 
+    /** D-Bus method: enables or disables optional C ↔ P plain-text mirroring. */
+    SetMirror(enabled) {
+        return this._setMirrorEnabled(Boolean(enabled), true);
+    }
+
+    _setMirrorEnabled(enabled, persist) {
+        if (this._mirrorEnabled === enabled)
+            return this._mirrorEnabled;
+
+        this._mirrorEnabled = enabled;
+        this._cancelMirrorTimer();
+
+        if (persist)
+            saveMirrorPreference(enabled);
+
+        if (this._mirrorSwitch && this._mirrorSwitch.state !== enabled)
+            this._mirrorSwitch.setToggleState(enabled);
+
+        this._updatePanel();
+        this._updatePrivacyNote();
+
+        if (enabled) {
+            const preferred = this._mostRecent || (
+                !this._state.clipboard.isEmpty ? 'clipboard' : 'primary'
+            );
+            const fallback = preferred === 'clipboard' ? 'primary' : 'clipboard';
+            const srcBuf = this._state[preferred];
+            const fbBuf = this._state[fallback];
+            if (isMirrorableText(srcBuf, srcBuf.mimeTypes))
+                this._scheduleMirror(preferred);
+            else if (isMirrorableText(fbBuf, fbBuf.mimeTypes))
+                this._scheduleMirror(fallback);
+        }
+
+        if (this.menu.isOpen)
+            this._updateMenu();
+        this._emitChanged();
+        return this._mirrorEnabled;
+    }
+
     _snapshot() {
         const serialize = buf => ({
             empty: buf.isEmpty,
             secret: buf.isSecret,
+            mirrored: buf.isMirrored,
             kind: buf.kind,
             mime_count: buf.mimeTypes.length,
             source_app: buf.sourceApp,
@@ -234,6 +355,7 @@ class ClipGuardIndicator extends PanelMenu.Button {
         });
 
         return {
+            mirror_enabled: this._mirrorEnabled,
             most_recent: this._mostRecent,
             clipboard: serialize(this._state.clipboard),
             primary: serialize(this._state.primary),
@@ -282,16 +404,34 @@ class ClipGuardIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        this._mirrorSwitch = new PopupMenu.PopupSwitchMenuItem(
+            'Mirror Text  (C ↔ P)',
+            this._mirrorEnabled
+        );
+        this._mirrorSwitch.connect('toggled', (_item, state) => {
+            this._setMirrorEnabled(Boolean(state), true);
+        });
+        this.menu.addMenuItem(this._mirrorSwitch);
+
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
         const clearClipItem = new PopupMenu.PopupMenuItem('Clear CLIPBOARD');
-        clearClipItem.connect('activate', () => this._clearSelection(Meta.SelectionType.SELECTION_CLIPBOARD));
+        clearClipItem.connect('activate', () => {
+            this._cancelMirrorTimer();
+            this._clearSelection(Meta.SelectionType.SELECTION_CLIPBOARD);
+        });
         this.menu.addMenuItem(clearClipItem);
 
         const clearPrimItem = new PopupMenu.PopupMenuItem('Clear PRIMARY');
-        clearPrimItem.connect('activate', () => this._clearSelection(Meta.SelectionType.SELECTION_PRIMARY));
+        clearPrimItem.connect('activate', () => {
+            this._cancelMirrorTimer();
+            this._clearSelection(Meta.SelectionType.SELECTION_PRIMARY);
+        });
         this.menu.addMenuItem(clearPrimItem);
 
         const clearBothItem = new PopupMenu.PopupMenuItem('Clear Both Buffers');
         clearBothItem.connect('activate', () => {
+            this._cancelMirrorTimer();
             this._clearSelection(Meta.SelectionType.SELECTION_CLIPBOARD);
             this._clearSelection(Meta.SelectionType.SELECTION_PRIMARY);
         });
@@ -299,21 +439,39 @@ class ClipGuardIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        const privacyNote = new PopupMenu.PopupMenuItem('Metadata only — clipboard contents are never read', {
+        this._privacyNote = new PopupMenu.PopupMenuItem('', {
             reactive: false,
             style_class: 'clipguard-privacy-note',
         });
-        this.menu.addMenuItem(privacyNote);
+        this._updatePrivacyNote();
+        this.menu.addMenuItem(this._privacyNote);
+    }
+
+    _updatePrivacyNote() {
+        if (!this._privacyNote)
+            return;
+        this._privacyNote.label.text = this._mirrorEnabled
+            ? 'Mirroring text C ↔ P — secrets (🔒), files & images are never read'
+            : 'Zero-read mode — clipboard contents are never read';
     }
 
     _readInitialMetadata() {
-        this._refreshBufferMetadata('clipboard', Meta.SelectionType.SELECTION_CLIPBOARD, null, false);
-        this._refreshBufferMetadata('primary', Meta.SelectionType.SELECTION_PRIMARY, null, false);
+        this._refreshBufferMetadata('clipboard', Meta.SelectionType.SELECTION_CLIPBOARD, null, false, false);
+        this._refreshBufferMetadata('primary', Meta.SelectionType.SELECTION_PRIMARY, null, false, false);
         this._updatePanel();
         this._updateMenu();
+
+        if (this._mirrorEnabled) {
+            const clipOk = isMirrorableText(this._state.clipboard, this._state.clipboard.mimeTypes);
+            const primOk = isMirrorableText(this._state.primary, this._state.primary.mimeTypes);
+            if (clipOk && this._state.primary.isEmpty)
+                this._scheduleMirror('clipboard');
+            else if (primOk && this._state.clipboard.isEmpty)
+                this._scheduleMirror('primary');
+        }
     }
 
-    _refreshBufferMetadata(key, selectionType, selectionSource, isEvent) {
+    _refreshBufferMetadata(key, selectionType, selectionSource, isEvent, isMirroredWrite) {
         let mimeTypes = [];
         try {
             if (selectionSource)
@@ -333,26 +491,122 @@ class ClipGuardIndicator extends PanelMenu.Button {
         buf.owner = info.isEmpty ? null : selectionSource;
 
         if (info.isEmpty) {
+            buf.isMirrored = false;
             buf.sourceApp = null;
             buf.updatedAtUs = null;
             if (this._mostRecent === key) {
                 const other = key === 'clipboard' ? 'primary' : 'clipboard';
                 this._mostRecent = this._state[other].isEmpty ? null : other;
             }
+        } else if (isMirroredWrite) {
+            buf.isMirrored = true;
+            buf.sourceApp = this._pendingMirrorSourceApp[key] || getFocusedAppName();
+            buf.updatedAtUs = GLib.get_monotonic_time();
         } else if (isEvent) {
+            buf.isMirrored = false;
             buf.sourceApp = getFocusedAppName();
             buf.updatedAtUs = GLib.get_monotonic_time();
             this._mostRecent = key;
         }
+
+        return info;
+    }
+
+    _cancelMirrorTimer() {
+        if (this._mirrorTimerId) {
+            GLib.source_remove(this._mirrorTimerId);
+            this._mirrorTimerId = 0;
+        }
+    }
+
+    _scheduleMirror(sourceKey) {
+        this._cancelMirrorTimer();
+        if (!this._mirrorEnabled)
+            return;
+
+        this._mirrorTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIRROR_DEBOUNCE_MS, () => {
+            this._mirrorTimerId = 0;
+            this._performMirror(sourceKey);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _performMirror(sourceKey) {
+        if (this._destroyed || !this._mirrorEnabled)
+            return;
+
+        const targetKey = sourceKey === 'clipboard' ? 'primary' : 'clipboard';
+        const sourceBuf = this._state[sourceKey];
+        const targetBuf = this._state[targetKey];
+
+        // Never read or overwrite a secret/password-manager buffer.
+        if (!isMirrorableText(sourceBuf, sourceBuf.mimeTypes) || targetBuf.isSecret)
+            return;
+
+        const sourceStType = sourceKey === 'clipboard'
+            ? St.ClipboardType.CLIPBOARD
+            : St.ClipboardType.PRIMARY;
+        const targetStType = targetKey === 'clipboard'
+            ? St.ClipboardType.CLIPBOARD
+            : St.ClipboardType.PRIMARY;
+        const originApp = sourceBuf.sourceApp;
+
+        St.Clipboard.get_default().get_text(sourceStType, (_clipboard, text) => {
+            if (this._destroyed || !this._mirrorEnabled)
+                return;
+            if (typeof text !== 'string' || text.length === 0 || text.length > MAX_MIRROR_CHARS)
+                return;
+
+            // Re-check MIME safety in case selection changed while async transfer ran.
+            const liveSource = this._state[sourceKey];
+            const liveTarget = this._state[targetKey];
+            if (!isMirrorableText(liveSource, liveSource.mimeTypes) || liveTarget.isSecret)
+                return;
+
+            this._expectingMirroredOwner[targetKey] = true;
+            this._suppressMirrorUntilUs[targetKey] = GLib.get_monotonic_time() + MIRROR_SUPPRESS_US;
+            this._pendingMirrorSourceApp[targetKey] = originApp || liveSource.sourceApp;
+            St.Clipboard.get_default().set_text(targetStType, text);
+        });
     }
 
     _onOwnerChanged(selectionType, selectionSource) {
+        let key;
         if (selectionType === Meta.SelectionType.SELECTION_CLIPBOARD)
-            this._refreshBufferMetadata('clipboard', selectionType, selectionSource, true);
+            key = 'clipboard';
         else if (selectionType === Meta.SelectionType.SELECTION_PRIMARY)
-            this._refreshBufferMetadata('primary', selectionType, selectionSource, true);
+            key = 'primary';
         else
             return;
+
+        const nowUs = GLib.get_monotonic_time();
+        const suppressed = this._expectingMirroredOwner[key] || nowUs < this._suppressMirrorUntilUs[key];
+
+        const info = this._refreshBufferMetadata(
+            key,
+            selectionType,
+            selectionSource,
+            true,
+            suppressed
+        );
+
+        if (suppressed && !info.isEmpty) {
+            this._expectingMirroredOwner[key] = false;
+            this._pendingMirrorSourceApp[key] = null;
+        } else if (!suppressed) {
+            this._cancelMirrorTimer();
+            if (this._mirrorEnabled && isMirrorableText(info, this._state[key].mimeTypes)) {
+                const otherKey = key === 'clipboard' ? 'primary' : 'clipboard';
+                const otherBuf = this._state[otherKey];
+                const nativeDualCopy = !otherBuf.isEmpty &&
+                    !otherBuf.isMirrored &&
+                    otherBuf.updatedAtUs !== null &&
+                    (nowUs - otherBuf.updatedAtUs) < DUAL_COPY_COALESCE_US;
+
+                if (!nativeDualCopy && !otherBuf.isSecret)
+                    this._scheduleMirror(key);
+            }
+        }
 
         this._updatePanel();
         if (this.menu.isOpen)
@@ -363,6 +617,10 @@ class ClipGuardIndicator extends PanelMenu.Button {
     _clearSelection(selectionType) {
         const key = selectionType === Meta.SelectionType.SELECTION_CLIPBOARD ? 'clipboard' : 'primary';
         const buf = this._state[key];
+
+        // Suppress mirroring if fallback set_text('') triggers owner-changed.
+        this._suppressMirrorUntilUs[key] = GLib.get_monotonic_time() + MIRROR_SUPPRESS_US;
+        this._expectingMirroredOwner[key] = false;
 
         try {
             if (buf.owner) {
@@ -402,6 +660,9 @@ class ClipGuardIndicator extends PanelMenu.Button {
     }
 
     _updatePanel() {
+        if (this._mirrorIcon)
+            this._mirrorIcon.visible = this._mirrorEnabled;
+
         this._styleBadge(
             this._clipBadge,
             'C',
@@ -420,8 +681,11 @@ class ClipGuardIndicator extends PanelMenu.Button {
         if (buf.isEmpty)
             return 'Empty';
         const parts = [buf.kind];
-        if (buf.sourceApp)
+        if (buf.isMirrored) {
+            parts.push(buf.sourceApp ? `mirrored from ${buf.sourceApp}` : 'mirrored');
+        } else if (buf.sourceApp) {
             parts.push(`from ${buf.sourceApp}`);
+        }
         if (buf.updatedAtUs !== null)
             parts.push(formatAge(buf.updatedAtUs));
         if (isRecent)
@@ -430,6 +694,9 @@ class ClipGuardIndicator extends PanelMenu.Button {
     }
 
     _updateMenu() {
+        if (this._mirrorSwitch && this._mirrorSwitch.state !== this._mirrorEnabled)
+            this._mirrorSwitch.setToggleState(this._mirrorEnabled);
+
         this._clipDetails.label.text = this._formatDetails(
             this._state.clipboard,
             this._mostRecent === 'clipboard'
@@ -441,6 +708,8 @@ class ClipGuardIndicator extends PanelMenu.Button {
     }
 
     destroy() {
+        this._destroyed = true;
+        this._cancelMirrorTimer();
         if (this._dbus) {
             this._dbus.unexport();
             this._dbus = null;

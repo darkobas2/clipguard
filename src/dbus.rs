@@ -14,6 +14,7 @@ pub const DBUS_PATH: &str = "/io/github/darkobas2/ClipGuard";
 trait ClipGuard {
     fn get_status(&self) -> zbus::Result<String>;
     fn clear(&self, target: &str) -> zbus::Result<bool>;
+    fn set_mirror(&self, enabled: bool) -> zbus::Result<bool>;
 
     #[zbus(signal)]
     fn changed(&self, json: &str) -> zbus::Result<()>;
@@ -23,6 +24,8 @@ trait ClipGuard {
 pub struct BufferState {
     pub empty: bool,
     pub secret: bool,
+    #[serde(default)]
+    pub mirrored: bool,
     pub kind: String,
     pub mime_count: usize,
     pub source_app: Option<String>,
@@ -31,6 +34,8 @@ pub struct BufferState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClipboardSnapshot {
+    #[serde(default)]
+    pub mirror_enabled: bool,
     pub most_recent: Option<String>,
     pub clipboard: BufferState,
     pub primary: BufferState,
@@ -50,7 +55,13 @@ impl BufferState {
         } else {
             parts.push(self.kind.clone());
         }
-        if let Some(app) = &self.source_app {
+        if self.mirrored {
+            if let Some(app) = &self.source_app {
+                parts.push(format!("mirrored from {app}"));
+            } else {
+                parts.push("mirrored".to_string());
+            }
+        } else if let Some(app) = &self.source_app {
             parts.push(format!("from {app}"));
         }
         if let Some(secs) = self.age_secs {
@@ -76,10 +87,16 @@ impl ClipboardSnapshot {
     pub fn render_human(&self) -> String {
         let clip_recent = self.most_recent.as_deref() == Some("clipboard");
         let prim_recent = self.most_recent.as_deref() == Some("primary");
+        let mirror_line = if self.mirror_enabled {
+            "Enabled  (plain/rich text synced; 🔒 secrets, files & images skipped)"
+        } else {
+            "Disabled (strict zero-read)"
+        };
         format!(
-            "CLIPBOARD (Ctrl+V / Ctrl+Shift+V):      {}\nPRIMARY   (Middle-click / Shift+Ins):   {}",
+            "CLIPBOARD (Ctrl+V / Ctrl+Shift+V):      {}\nPRIMARY   (Middle-click / Shift+Ins):   {}\nMIRROR    (Text C ↔ P):                 {}",
             self.clipboard.format_summary(clip_recent),
             self.primary.format_summary(prim_recent),
+            mirror_line,
         )
     }
 }
@@ -110,6 +127,14 @@ pub async fn clear_buffer(target: &str) -> Result<bool> {
         .clear(target)
         .await
         .context("failed to call ClipGuard.Clear over D-Bus")
+}
+
+pub async fn set_mirror(enabled: bool) -> Result<bool> {
+    let proxy = connect_proxy().await?;
+    proxy
+        .set_mirror(enabled)
+        .await
+        .context("failed to call ClipGuard.SetMirror over D-Bus")
 }
 
 pub async fn watch_changes(json_output: bool) -> Result<()> {
@@ -182,6 +207,7 @@ mod tests {
         let buf = BufferState {
             empty: false,
             secret: true,
+            mirrored: false,
             kind: "Secret (protected)".to_string(),
             mime_count: 2,
             source_app: Some("KeePassXC".to_string()),
@@ -190,5 +216,35 @@ mod tests {
         let rendered = buf.format_summary(true);
         assert!(rendered.contains("🔒 Secret (protected)"));
         assert!(rendered.contains("just now"));
+    }
+
+    #[test]
+    fn formats_mirrored_buffer_and_mirror_status() {
+        let raw = r#"{
+            "mirror_enabled": true,
+            "most_recent": "clipboard",
+            "clipboard": {
+                "empty": false,
+                "secret": false,
+                "mirrored": false,
+                "kind": "Plain Text",
+                "mime_count": 2,
+                "source_app": "Ghostty",
+                "age_secs": 1
+            },
+            "primary": {
+                "empty": false,
+                "secret": false,
+                "mirrored": true,
+                "kind": "Plain Text",
+                "mime_count": 2,
+                "source_app": "Ghostty",
+                "age_secs": 1
+            }
+        }"#;
+        let snap: ClipboardSnapshot = serde_json::from_str(raw).unwrap();
+        let out = snap.render_human();
+        assert!(out.contains("mirrored from Ghostty"));
+        assert!(out.contains("MIRROR    (Text C ↔ P):                 Enabled"));
     }
 }

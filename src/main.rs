@@ -4,7 +4,7 @@ mod install;
 mod unwrap;
 
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use install::{
     CopyOnSelect, GhosttyOptions, MiddleClickAction, RightClickAction, ShellTarget,
     TerminatorOptions,
@@ -38,6 +38,8 @@ enum Commands {
     },
     /// Clear CLIPBOARD, PRIMARY, or both buffers
     Clear(ClearArgs),
+    /// Enable, disable, toggle, or inspect optional C ↔ P plain-text mirroring
+    Mirror(MirrorArgs),
     /// Unwrap multi-line TUI/terminal clipboard text into a clean single-line command
     Unwrap(UnwrapArgs),
     /// Audit desktop session, Ghostty config, wl-clipboard, shell keybinds, and extension state
@@ -83,6 +85,26 @@ struct ClearArgs {
     both: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum MirrorAction {
+    /// Enable C ↔ P plain-text mirroring (still skips 🔒 secrets, files & images)
+    On,
+    /// Disable C ↔ P mirroring (restore strict zero-read mode)
+    Off,
+    /// Toggle C ↔ P mirroring on or off
+    Toggle,
+    /// Show current C ↔ P mirroring state
+    #[default]
+    Status,
+}
+
+#[derive(Args)]
+struct MirrorArgs {
+    /// Action to perform: on, off, toggle, or status
+    #[arg(value_enum, default_value_t = MirrorAction::Status)]
+    action: MirrorAction,
+}
+
 #[derive(Args)]
 struct InstallArgs {
     /// Install the GNOME Shell 51 extension
@@ -103,6 +125,12 @@ struct InstallArgs {
     /// Install the GNOME Shell extension, Ghostty config, Terminator config, and shell keybinds
     #[arg(long)]
     all: bool,
+    /// Enable optional C ↔ P plain-text clipboard mirroring (skips 🔒 secrets, files & images)
+    #[arg(long, conflicts_with = "no_mirror")]
+    mirror: bool,
+    /// Disable C ↔ P clipboard mirroring (strict zero-read default)
+    #[arg(long)]
+    no_mirror: bool,
     /// Ghostty copy-on-select behavior
     #[arg(long, value_enum, default_value_t = CopyOnSelect::Both)]
     copy_on_select: CopyOnSelect,
@@ -141,6 +169,35 @@ async fn main() -> Result<()> {
             let ok = dbus::clear_buffer(target).await?;
             if ok {
                 println!("Cleared {target}.");
+            }
+        }
+        Commands::Mirror(args) => {
+            match args.action {
+                MirrorAction::Status => {
+                    let enabled = match dbus::fetch_status().await {
+                        Ok(snap) => snap.mirror_enabled,
+                        Err(_) => install::read_mirror_config(),
+                    };
+                    if enabled {
+                        println!(
+                            "Clipboard mirror (C ↔ P): enabled (plain/rich text synced; 🔒 secrets, files & images skipped)."
+                        );
+                    } else {
+                        println!("Clipboard mirror (C ↔ P): disabled (strict zero-read).");
+                    }
+                }
+                MirrorAction::On | MirrorAction::Off | MirrorAction::Toggle => {
+                    let target = match args.action {
+                        MirrorAction::On => true,
+                        MirrorAction::Off => false,
+                        MirrorAction::Toggle => match dbus::fetch_status().await {
+                            Ok(snap) => !snap.mirror_enabled,
+                            Err(_) => !install::read_mirror_config(),
+                        },
+                        MirrorAction::Status => unreachable!(),
+                    };
+                    apply_mirror_setting(target).await?;
+                }
             }
         }
         Commands::Unwrap(args) => {
@@ -185,11 +242,33 @@ async fn main() -> Result<()> {
             if do_shell {
                 install::install_shell_keybind(args.shell_target)?;
             }
+            if args.mirror {
+                apply_mirror_setting(true).await?;
+            } else if args.no_mirror {
+                apply_mirror_setting(false).await?;
+            }
         }
         Commands::Uninstall => {
             install::uninstall_extension()?;
         }
     }
 
+    Ok(())
+}
+
+async fn apply_mirror_setting(enabled: bool) -> Result<()> {
+    let path = install::write_mirror_config(enabled)?;
+    let state_word = if enabled { "enabled" } else { "disabled" };
+    match dbus::set_mirror(enabled).await {
+        Ok(_) => {
+            println!("Clipboard mirror (C ↔ P): {state_word}.");
+        }
+        Err(_) => {
+            println!(
+                "Saved clipboard mirror ({state_word}) to {} (enable or reload the ClipGuard GNOME extension to apply live).",
+                path.display()
+            );
+        }
+    }
     Ok(())
 }
