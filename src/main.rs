@@ -38,7 +38,7 @@ enum Commands {
     },
     /// Clear CLIPBOARD, PRIMARY, or both buffers
     Clear(ClearArgs),
-    /// Enable, disable, toggle, or inspect optional C ↔ P plain-text mirroring
+    /// Enable, disable, toggle, or inspect optional one-way C → P plain-text mirroring
     Mirror(MirrorArgs),
     /// Unwrap multi-line TUI/terminal clipboard text into a clean single-line command
     Unwrap(UnwrapArgs),
@@ -87,13 +87,13 @@ struct ClearArgs {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 enum MirrorAction {
-    /// Enable C ↔ P plain-text mirroring (still skips 🔒 secrets, files & images)
+    /// Enable one-way C → P plain-text mirroring (PRIMARY never overwrites C; skips 🔒 secrets, files & images)
     On,
-    /// Disable C ↔ P mirroring (restore strict zero-read mode)
+    /// Disable C → P mirroring (restore strict zero-read mode)
     Off,
-    /// Toggle C ↔ P mirroring on or off
+    /// Toggle C → P mirroring on or off
     Toggle,
-    /// Show current C ↔ P mirroring state
+    /// Show current C → P mirroring state
     #[default]
     Status,
 }
@@ -125,10 +125,10 @@ struct InstallArgs {
     /// Install the GNOME Shell extension, Ghostty config, Terminator config, and shell keybinds
     #[arg(long)]
     all: bool,
-    /// Enable optional C ↔ P plain-text clipboard mirroring (skips 🔒 secrets, files & images)
+    /// Enable optional one-way C → P plain-text clipboard mirroring (skips 🔒 secrets, files & images)
     #[arg(long, conflicts_with = "no_mirror")]
     mirror: bool,
-    /// Disable C ↔ P clipboard mirroring (strict zero-read default)
+    /// Disable C → P clipboard mirroring (strict zero-read default)
     #[arg(long)]
     no_mirror: bool,
     /// Ghostty copy-on-select behavior
@@ -180,10 +180,10 @@ async fn main() -> Result<()> {
                     };
                     if enabled {
                         println!(
-                            "Clipboard mirror (C ↔ P): enabled (plain/rich text synced; 🔒 secrets, files & images skipped)."
+                            "Clipboard mirror (C → P): enabled (one-way C → P; PRIMARY never overwrites C; 🔒 secrets, files & images skipped)."
                         );
                     } else {
-                        println!("Clipboard mirror (C ↔ P): disabled (strict zero-read).");
+                        println!("Clipboard mirror (C → P): disabled (strict zero-read).");
                     }
                 }
                 MirrorAction::On | MirrorAction::Off | MirrorAction::Toggle => {
@@ -261,7 +261,7 @@ async fn apply_mirror_setting(enabled: bool) -> Result<()> {
     let state_word = if enabled { "enabled" } else { "disabled" };
     match dbus::set_mirror(enabled).await {
         Ok(_) => {
-            println!("Clipboard mirror (C ↔ P): {state_word}.");
+            println!("Clipboard mirror (C → P): {state_word}.");
         }
         Err(_) => {
             println!(

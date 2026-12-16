@@ -207,12 +207,12 @@ pub fn run_doctor() -> Vec<CheckResult> {
 
     let mirror_on = read_mirror_config();
     results.push(CheckResult {
-        label: "Clipboard mirror (C ↔ P)".into(),
+        label: "Clipboard mirror (C → P)".into(),
         status: CheckStatus::Ok,
         detail: if mirror_on {
-            "enabled (plain/rich text synced; 🔒 secrets, files & images skipped)".into()
+            "enabled (one-way C → P; PRIMARY never overwrites C; 🔒 secrets, files & images skipped)".into()
         } else {
-            "disabled (zero-read default — run `clipguard mirror on` to sync C ↔ P)".into()
+            "disabled (zero-read default — run `clipguard mirror on` to sync C → P)".into()
         },
     });
 

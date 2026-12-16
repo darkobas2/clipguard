@@ -18,13 +18,13 @@ By default, ClipGuard's indicator and D-Bus bridge **never read, transfer, log, 
 - Inspects only offered MIME type names (`get_mimetypes()`).
 - Detects password-manager secret hints (`x-kde-passwordManagerHint`, `application/x-password`, etc.) and flags them with `🔒`.
 - Never calls `read_async()`, `transfer_async()`, `get_text()`, or `get_content()` while mirror mode is off.
-- **Optional `C ↔ P` Text Mirror (`clipguard mirror on` or top-bar menu switch):** Syncs plain/rich text between `CLIPBOARD` and `PRIMARY` (so TUI OSC 52 / `wl-copy` copies from OpenCode, Claude Code, `agy`, etc. also populate `PRIMARY` for middle-click / `Shift+Insert` in Terminator and GTK apps), while **still checking MIME types first and refusing to read or mirror `🔒` secrets, copied files/URIs, images, or binary data**.
+- **Optional `C → P` Text Mirror (`clipguard mirror on` or top-bar menu switch):** Syncs plain/rich text one-way from `CLIPBOARD` to `PRIMARY` (so `Ctrl+C` and TUI OSC 52 / `wl-copy` copies from OpenCode, Claude Code, `agy`, etc. also populate `PRIMARY` for middle-click / `Shift+Insert` in Terminator and GTK apps, without browser/editor `PRIMARY` selections ever clobbering `CLIPBOARD` or stealing `PRIMARY` when it already matches), while **still checking MIME types first and refusing to read or mirror `🔒` secrets, copied files/URIs, images, or binary data**.
 - The explicit, user-triggered `clipguard unwrap` command checks `wl-paste --list-types` first and **refuses** to read if any secret/password-manager MIME hint is present.
 
 ## Top-Bar Indicator
 
 - **Blue `●C` / `●P`** — active and **most recently updated**
-- **`⇄` between `C` and `P`** — optional `C ↔ P` text mirroring is enabled
+- **`→` between `C` and `P`** — optional one-way `C → P` text mirroring is enabled
 - **Grey `C` / `P`** — active (older or mirrored)
 - **Dim `C` / `P`** — empty
 - **Yellow `C🔒` / `P🔒`** — marked sensitive/secret by a password manager
@@ -37,7 +37,7 @@ cargo install --path .
 # Install the embedded GNOME Shell extension AND apply Ghostty + Terminator unified clipboard configs:
 clipguard install --all
 
-# Or also enable optional C ↔ P plain-text mirroring during install:
+# Or also enable optional one-way C → P plain-text mirroring during install:
 clipguard install --all --mirror
 
 # Or target a single terminal and customize mouse/selection behavior (updates in-place with backup):
@@ -58,9 +58,9 @@ clipguard doctor
 clipguard status            # Show CLIPBOARD, PRIMARY & MIRROR metadata
 clipguard status --json     # JSON metadata output
 clipguard watch             # Stream live changes over D-Bus
-clipguard mirror on         # Enable optional C ↔ P text mirroring (skips 🔒 secrets/files/images)
+clipguard mirror on         # Enable optional one-way C → P text mirroring (skips 🔒 secrets/files/images)
 clipguard mirror off        # Return to strict zero-read mode
-clipguard mirror toggle     # Toggle C ↔ P text mirroring
+clipguard mirror toggle     # Toggle C → P text mirroring
 clipguard clear --both      # Clear CLIPBOARD and PRIMARY
 clipguard unwrap            # Unwrap multi-line TUI clipboard command in-place
 clipguard unwrap --tight    # Join wrapped URL/token/hash with no spaces

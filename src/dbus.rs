@@ -88,12 +88,12 @@ impl ClipboardSnapshot {
         let clip_recent = self.most_recent.as_deref() == Some("clipboard");
         let prim_recent = self.most_recent.as_deref() == Some("primary");
         let mirror_line = if self.mirror_enabled {
-            "Enabled  (plain/rich text synced; 🔒 secrets, files & images skipped)"
+            "Enabled  (one-way C → P; PRIMARY never overwrites C; 🔒 secrets, files & images skipped)"
         } else {
             "Disabled (strict zero-read)"
         };
         format!(
-            "CLIPBOARD (Ctrl+V / Ctrl+Shift+V):      {}\nPRIMARY   (Middle-click / Shift+Ins):   {}\nMIRROR    (Text C ↔ P):                 {}",
+            "CLIPBOARD (Ctrl+V / Ctrl+Shift+V):      {}\nPRIMARY   (Middle-click / Shift+Ins):   {}\nMIRROR    (Text C → P):                 {}",
             self.clipboard.format_summary(clip_recent),
             self.primary.format_summary(prim_recent),
             mirror_line,
@@ -245,6 +245,6 @@ mod tests {
         let snap: ClipboardSnapshot = serde_json::from_str(raw).unwrap();
         let out = snap.render_human();
         assert!(out.contains("mirrored from Ghostty"));
-        assert!(out.contains("MIRROR    (Text C ↔ P):                 Enabled"));
+        assert!(out.contains("MIRROR    (Text C → P):                 Enabled"));
     }
 }
